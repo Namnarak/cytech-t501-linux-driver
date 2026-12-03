@@ -25,7 +25,6 @@
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/usb.h>
-#include <linux/version.h>
 #include <linux/workqueue.h>
 
 #define T501_VENDOR_ID          0x08f2
@@ -714,11 +713,7 @@ static int t501_probe(struct hid_device *hdev, const struct hid_device_id *id)
 
 	if (ifnum == T501_IFACE_DATA) {
 		/* Firmware emits 0x06 in PC mode although descriptor omits it. */
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 18, 0)
 		if (!hid_register_report(hdev, HID_INPUT_REPORT, T501_PC_REPORT_ID, 0))
-#else
-		if (!hid_register_report(hdev, HID_INPUT_REPORT, T501_PC_REPORT_ID))
-#endif
 			return -ENOMEM;
 		ret = t501_create_pen(st);
 		if (ret)
