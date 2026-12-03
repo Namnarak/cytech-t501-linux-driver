@@ -15,7 +15,7 @@
 ---
 
 > [!WARNING]
-> **v1.0.11 current test release.** The driver reads interface 1's 64-byte interrupt endpoint (`0x83`) directly, sends the vendor full-area sequence through USB control transfers, and now exposes all twelve frame buttons as remappable Linux input buttons. It is working on the tested T501, but broader hardware testing is still welcome.
+> **v1.0.12 current test release.** It fixes an endpoint-stall resubmit loop and shared Ctrl release across pad buttons, and adds suspend/resume support. The driver reads interface 1's 64-byte interrupt endpoint (`0x83`) directly, sends the vendor full-area sequence through USB control transfers, and now exposes all twelve frame buttons as remappable Linux input buttons. It is working on the tested T501, but broader hardware testing is still welcome.
 
 Native Linux HID driver research for the SZ PING-IT / Gotop **T501** graphics tablet with USB ID `08f2:6811` and product string **`[T501] Driver Inside Tablet`**.
 
@@ -75,7 +75,7 @@ Load manually for testing:
 sudo insmod hid-cytech-t501.ko
 ```
 
-v1.0.11 bypasses the broken generic-HID receive path for the vendor packet stream. It still uses the Linux HID layer for device binding (hidraw is exposed on the control interface only), but owns a direct interrupt URB for endpoint `0x83`.
+v1.0.12 bypasses the broken generic-HID receive path for the vendor packet stream. It still uses the Linux HID layer for device binding (hidraw is exposed on the control interface only), but owns a direct interrupt URB for endpoint `0x83`.
 
 ## Quick install from the latest GitHub release
 
@@ -90,13 +90,13 @@ The bootstrap installer downloads the signed release source archive from GitHub,
 The installer also installs the udev tablet-pad classification rule for the frame buttons.
 
 ```bash
-sudo mkdir -p /usr/src/cytech-t501-1.0.11
-sudo cp hid-cytech-t501.c Makefile dkms.conf /usr/src/cytech-t501-1.0.11/
+sudo mkdir -p /usr/src/cytech-t501-1.0.12
+sudo cp hid-cytech-t501.c Makefile dkms.conf /usr/src/cytech-t501-1.0.12/
 sudo cp 99-cytech-t501-pad.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules
-sudo dkms add -m cytech-t501 -v 1.0.11
-sudo dkms build -m cytech-t501 -v 1.0.11
-sudo dkms install -m cytech-t501 -v 1.0.11
+sudo dkms add -m cytech-t501 -v 1.0.12
+sudo dkms build -m cytech-t501 -v 1.0.12
+sudo dkms install -m cytech-t501 -v 1.0.12
 sudo modprobe hid-cytech-t501
 ```
 
