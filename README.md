@@ -59,9 +59,9 @@ Requirements on Arch/CachyOS:
 
 ```bash
 sudo pacman -S --needed base-devel linux-headers dkms clang llvm
+```
 
 The driver needs Linux 4.18 or newer (it uses the four-argument `hid_register_report()`).
-```
 
 Build against the running kernel:
 
