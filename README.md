@@ -73,7 +73,7 @@ Load manually for testing:
 sudo insmod hid-cytech-t501.ko
 ```
 
-v1.0.11 bypasses the broken generic-HID receive path for the vendor packet stream. It still uses the Linux HID layer for device binding/hidraw, but owns a direct interrupt URB for endpoint `0x83`.
+v1.0.11 bypasses the broken generic-HID receive path for the vendor packet stream. It still uses the Linux HID layer for device binding (hidraw is exposed on the control interface only), but owns a direct interrupt URB for endpoint `0x83`.
 
 ## Quick install from the latest GitHub release
 

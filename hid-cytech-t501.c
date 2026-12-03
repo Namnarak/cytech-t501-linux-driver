@@ -25,6 +25,7 @@
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/usb.h>
+#include <linux/version.h>
 #include <linux/workqueue.h>
 
 #define T501_VENDOR_ID          0x08f2
@@ -52,11 +53,11 @@ static const u8 t501_mac_switch_tablet[8] __maybe_unused = { 0x08, 0x05, 0x05, 0
 
 static int pressure_hover = 1740;
 module_param(pressure_hover, int, 0644);
-MODULE_PARM_DESC(pressure_hover, "Raw pressure at hover/no-contact (default 1740)");
+MODULE_PARM_DESC(pressure_hover, "Raw pressure at hover/no-contact (default 1740; keep within 768..1791, see t501_report_pc_pen)");
 
 static int pressure_full = 890;
 module_param(pressure_full, int, 0644);
-MODULE_PARM_DESC(pressure_full, "Raw pressure at full contact (default 890)");
+MODULE_PARM_DESC(pressure_full, "Raw pressure at full contact (default 890; keep within 768..1791, see t501_report_pc_pen)");
 
 static int pressure_press = 300;
 module_param(pressure_press, int, 0644);
@@ -71,8 +72,9 @@ module_param(debug_packets, bool, 0644);
 MODULE_PARM_DESC(debug_packets, "Log sampled raw T501 reports");
 
 static bool legacy_pad_shortcuts = true;
-module_param(legacy_pad_shortcuts, bool, 0644);
-MODULE_PARM_DESC(legacy_pad_shortcuts, "Also emit vendor-style keyboard shortcuts for frame buttons (default yes)");
+/* Read-only: the shortcut/scroll devices are created at probe time. */
+module_param(legacy_pad_shortcuts, bool, 0444);
+MODULE_PARM_DESC(legacy_pad_shortcuts, "Also emit vendor-style keyboard shortcuts for frame buttons; set at load time (default yes)");
 
 struct t501_state {
 	struct hid_device *hdev;
@@ -295,6 +297,17 @@ static void t501_report_pc_pen(struct t501_state *st, const u8 *data)
 	if (!pen)
 		return;
 
+	/*
+	 * Proximity is inferred from the high byte of the raw pressure word
+	 * (3..6, i.e. raw 0x0300..0x06ff).  Pressure calibration outside that
+	 * window would be reported as the pen leaving proximity, so tell the
+	 * user instead of silently dropping strokes.
+	 */
+	if (unlikely(READ_ONCE(pressure_full) < 0x0300 ||
+		     READ_ONCE(pressure_hover) > 0x06ff))
+		dev_warn_once(&st->hdev->dev,
+			      "pressure_full/pressure_hover outside 768..1791: pen proximity may drop at those pressures\n");
+
 	if (!proximity || x > T501_AXIS_MAX || y > T501_AXIS_MAX) {
 		st->touching = false;
 		input_report_key(pen, BTN_STYLUS, 0);
@@ -397,8 +410,7 @@ static void t501_data_irq(struct urb *urb)
 				urb->status);
 			return;
 		}
-		if (debug_packets)
-			hid_warn(st->hdev, "interrupt status %d\n", urb->status);
+		dev_warn_ratelimited(&st->hdev->dev, "interrupt status %d\n", urb->status);
 		break;
 	}
 
@@ -591,8 +603,6 @@ static int t501_create_keys(struct t501_state *st)
 	input_set_capability(keys, EV_KEY, KEY_KPPLUS);
 	input_set_capability(keys, EV_KEY, KEY_LEFTBRACE);
 	input_set_capability(keys, EV_KEY, KEY_RIGHTBRACE);
-	input_set_capability(keys, EV_KEY, KEY_SCROLLUP);
-	input_set_capability(keys, EV_KEY, KEY_SCROLLDOWN);
 	input_set_capability(keys, EV_KEY, KEY_TAB);
 	input_set_capability(keys, EV_KEY, KEY_SPACE);
 	input_set_capability(keys, EV_KEY, KEY_LEFTALT);
@@ -608,6 +618,9 @@ static int t501_create_scroll(struct t501_state *st)
 {
 	struct input_dev *scroll;
 	int ret;
+
+	if (!READ_ONCE(legacy_pad_shortcuts))
+		return 0;
 
 	scroll = devm_input_allocate_device(&st->hdev->dev);
 	if (!scroll)
@@ -644,7 +657,7 @@ static int t501_enable_full_mode(struct hid_device *hdev)
 	u8 *buf;
 	int i, ret = 0;
 
-	buf = kmalloc(8, GFP_KERNEL);
+	buf = kmalloc(8, GFP_NOIO);
 	if (!buf)
 		return -ENOMEM;
 
@@ -701,7 +714,11 @@ static int t501_probe(struct hid_device *hdev, const struct hid_device_id *id)
 
 	if (ifnum == T501_IFACE_DATA) {
 		/* Firmware emits 0x06 in PC mode although descriptor omits it. */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 18, 0)
 		if (!hid_register_report(hdev, HID_INPUT_REPORT, T501_PC_REPORT_ID, 0))
+#else
+		if (!hid_register_report(hdev, HID_INPUT_REPORT, T501_PC_REPORT_ID))
+#endif
 			return -ENOMEM;
 		ret = t501_create_pen(st);
 		if (ret)
@@ -717,8 +734,13 @@ static int t501_probe(struct hid_device *hdev, const struct hid_device_id *id)
 			return ret;
 	}
 
-	/* hidraw remains available for protocol diagnostics. */
-	ret = hid_hw_start(hdev, HID_CONNECT_HIDRAW);
+	/*
+	 * hidraw stays available for protocol diagnostics on the control
+	 * interface.  On the data interface it is left off: opening it makes
+	 * usbhid submit a second URB on the endpoint this driver already reads,
+	 * and the two would steal reports from each other.
+	 */
+	ret = hid_hw_start(hdev, ifnum == T501_IFACE_CONTROL ? HID_CONNECT_HIDRAW : 0);
 	if (ret)
 		return ret;
 
@@ -752,6 +774,48 @@ static void t501_remove(struct hid_device *hdev)
 	hid_hw_stop(hdev);
 }
 
+#ifdef CONFIG_PM
+static int t501_suspend(struct hid_device *hdev, pm_message_t message)
+{
+	struct t501_state *st = hid_get_drvdata(hdev);
+
+	if (st && st->ifnum == T501_IFACE_DATA && st->data_urb) {
+		WRITE_ONCE(st->transport_running, false);
+		usb_kill_urb(st->data_urb);
+		cancel_work_sync(&st->halt_work);
+		usb_kill_urb(st->data_urb);
+	}
+	return 0;
+}
+
+/* Both resume and reset_resume: the firmware may have dropped full-area mode. */
+static int t501_resume(struct hid_device *hdev)
+{
+	struct t501_state *st = hid_get_drvdata(hdev);
+	int ret;
+
+	if (!st)
+		return 0;
+
+	if (st->ifnum == T501_IFACE_CONTROL)
+		return t501_enable_full_mode(hdev);
+
+	if (st->ifnum == T501_IFACE_DATA && st->data_urb) {
+		st->touching = false;
+		st->last_pad_state = T501_PAD_IDLE;
+		st->urb_errors = 0;
+		WRITE_ONCE(st->transport_running, true);
+		ret = usb_submit_urb(st->data_urb, GFP_NOIO);
+		if (ret) {
+			WRITE_ONCE(st->transport_running, false);
+			hid_err(hdev, "failed to restart data URB on resume: %d\n", ret);
+			return ret;
+		}
+	}
+	return 0;
+}
+#endif
+
 static const struct hid_device_id t501_devices[] = {
 	{ HID_USB_DEVICE(T501_VENDOR_ID, T501_PRODUCT_ID) },
 	{ }
@@ -764,6 +828,11 @@ static struct hid_driver t501_driver = {
 	.probe = t501_probe,
 	.remove = t501_remove,
 	.raw_event = t501_raw_event,
+#ifdef CONFIG_PM
+	.suspend = t501_suspend,
+	.resume = t501_resume,
+	.reset_resume = t501_resume,
+#endif
 };
 module_hid_driver(t501_driver);
 
